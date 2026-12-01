@@ -11,6 +11,7 @@
 #                      qwen downloads Qwen3.6-27B INT4 + installs GPTQModel)
 #   WITH_YOLO=1        also export the YOLOv8n person detector (throwaway env; default 0 = gate disabled)
 #   HF_TOKEN=...       if Hugging Face downloads are rate-limited
+#   MAX_JOBS=N         parallel CUDA compile jobs (default 8; nproc in a container can report all host cores -> OOM)
 set -eo pipefail
 export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:-}" NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:-}"
 
@@ -92,7 +93,7 @@ if ! is_done joyomni_ops; then
   fi
   git -C "$CUTLASS_DIR" checkout -q dcf215af
   CUDA_HOME="$CONDA_PREFIX" JOYOMNI_OPS_CUDA_ARCHS=120a JOYOMNI_OPS_CUTLASS_DIR="$CUTLASS_DIR" \
-    MAX_JOBS="${MAX_JOBS:-$(nproc)}" \
+    MAX_JOBS="${MAX_JOBS:-8}" \
     python -m pip install --no-build-isolation "$REPO/deploy/joyomni_ops"
   done_mark joyomni_ops
 fi
@@ -107,7 +108,7 @@ if [ "$JOYAI_GPU" = "rtx5090" ] && ! is_done sageattention; then
   # records empty graphs and the server outputs noise.
   tr -d '\r' < "$REPO/deploy/sageattention-cudagraph-stream.patch" | git -C "$SAGE_DIR" apply -
   (cd "$SAGE_DIR" && CUDA_HOME="$CONDA_PREFIX" TORCH_CUDA_ARCH_LIST=12.0 \
-     EXT_PARALLEL=4 NVCC_APPEND_FLAGS="--threads 8" MAX_JOBS="${MAX_JOBS:-16}" \
+     EXT_PARALLEL=4 NVCC_APPEND_FLAGS="--threads 8" MAX_JOBS="${MAX_JOBS:-8}" \
      python setup.py install)
   done_mark sageattention
 fi
