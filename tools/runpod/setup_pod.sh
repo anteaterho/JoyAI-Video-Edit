@@ -1,24 +1,30 @@
 #!/bin/bash
-# One-time setup of a RunPod RTX PRO 6000 (sm_120) pod for the JoyAI-Video-Edit streaming server.
+# One-time setup of a RunPod RTX 5090 or RTX PRO 6000 (both sm_120) pod for the JoyAI-Video-Edit streaming server.
 # Conda env, compiled kernels and weights all go on the network volume ($JOYAI_HOME, default /workspace),
 # so a new pod attached to the same volume only needs run_pod.sh. Safe to re-run: finished steps are skipped.
 #
 # Usage (from the repo checkout on the pod):
 #   bash tools/runpod/setup_pod.sh
 # Options (env):
-#   PE=qwen|api|none   prompt enhancement (default qwen: downloads Qwen3.6-27B INT4 + installs GPTQModel)
+#   JOYAI_GPU=rtx5090|pro6000  GPU profile (default: detected from the GPU name)
+#   PE=qwen|api|none   prompt enhancement (default: none on rtx5090, qwen on pro6000;
+#                      qwen downloads Qwen3.6-27B INT4 + installs GPTQModel)
 #   WITH_YOLO=1        also export the YOLOv8n person detector (throwaway env; default 0 = gate disabled)
 #   HF_TOKEN=...       if Hugging Face downloads are rate-limited
 set -eo pipefail
 export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:-}" NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:-}"
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=gpu_profile.sh
+source "$HERE/gpu_profile.sh"
 J="${JOYAI_HOME:-/workspace}"
 CONDA_DIR="${JOYAI_CONDA_DIR:-$J/miniforge3}"
 ENV_NAME="${JOYOMNI_CONDA_ENV:-joyai-video-edit}"
 CKPT="${JOYOMNI_CKPT_ROOT:-$J/checkpoints}"
 CUTLASS_DIR="$J/tmp/cutlass"
-PE="${PE:-qwen}"
+SAGE_DIR="$J/tmp/SageAttention"
+PE="${PE:-$JOYAI_DEFAULT_PE}"
 WITH_YOLO="${WITH_YOLO:-0}"
 DONE="$J/.setup_done"
 export HF_HOME="${HF_HOME:-$J/hf_home}"
@@ -28,11 +34,11 @@ step() { echo; echo "===== $*"; }
 done_mark() { touch "$DONE/$1"; }
 is_done() { [ -f "$DONE/$1" ]; }
 
-step "GPU check"
+step "GPU check (profile: $JOYAI_GPU, PE: $PE)"
 nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv,noheader
 CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' ')
 if [ "$CC" != "12.0" ]; then
-  echo "WARNING: compute capability $CC, expected 12.0 (RTX PRO 6000). joyomni_ops is built for sm_120a only."
+  echo "WARNING: compute capability $CC, expected 12.0. joyomni_ops / SageAttention are built for sm_120 only."
 fi
 
 step "System packages"
@@ -91,6 +97,21 @@ if ! is_done joyomni_ops; then
   done_mark joyomni_ops
 fi
 
+if [ "$JOYAI_GPU" = "rtx5090" ] && ! is_done sageattention; then
+  step "SageAttention 2.2.0 + CUDA-graph stream patch (RTX 5090)"
+  if [ ! -d "$SAGE_DIR/.git" ]; then
+    git clone https://github.com/thu-ml/SageAttention.git "$SAGE_DIR"
+  fi
+  git -C "$SAGE_DIR" checkout -q -f d1a57a546c3d395b1ffcbeecc66d81db76f3b4b5
+  # The committed patch blob is CRLF: strip \r before applying. Without the patch, graph capture
+  # records empty graphs and the server outputs noise.
+  tr -d '\r' < "$REPO/deploy/sageattention-cudagraph-stream.patch" | git -C "$SAGE_DIR" apply -
+  (cd "$SAGE_DIR" && CUDA_HOME="$CONDA_PREFIX" TORCH_CUDA_ARCH_LIST=12.0 \
+     EXT_PARALLEL=4 NVCC_APPEND_FLAGS="--threads 8" MAX_JOBS="${MAX_JOBS:-16}" \
+     python setup.py install)
+  done_mark sageattention
+fi
+
 step "Weights -> $CKPT (hf download skips files already present)"
 hf download jdopensource/JoyAI-Video-Edit --repo-type model \
   --local-dir "$CKPT/JoyAI-Video-Edit" \
@@ -131,11 +152,12 @@ import torch, cv2, av, transformers, diffusers
 print("torch", torch.__version__, "| cuda", torch.version.cuda, "| avail", torch.cuda.is_available(),
       "| cc", torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None)
 import joyomni_ops; print("joyomni_ops: OK | has_fp8 =", joyomni_ops.has_fp8())
-try:
-    import gptqmodel; print("gptqmodel: OK", gptqmodel.__version__)
-except Exception as e:
-    print("gptqmodel: absent (fine unless JOYOMNI_PE_BACKEND=qwen) ->", e)
+for mod in ("sageattention", "gptqmodel"):
+    try:
+        __import__(mod); print(f"{mod}: OK")
+    except Exception as e:
+        print(f"{mod}: absent ->", e)
 PY
 df -h "$J" | tail -1
 echo
-echo "Setup done. Start the server with: bash $REPO/tools/runpod/run_pod.sh"
+echo "Setup done ($JOYAI_GPU). Start the server with: bash $REPO/tools/runpod/run_pod.sh"
