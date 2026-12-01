@@ -19,20 +19,20 @@ RTX PRO 6000 Pod 한 대에 스트리밍 서버를 띄우는 스크립트입니�
    - Container Disk: 30GB 정도
 
 ## 2. 코드 올리기
-upstream 저장소에는 `tools/`가 없습니다. 그래서 upstream을 clone한 뒤 이 폴더를 따로 복사해야 합니다.
+upstream에는 `tools/`가 없습니다. 이 스크립트가 들어 있는 fork 브랜치를 clone합니다 (공개 저장소라 토큰이 필요 없습니다).
 
 ```bash
 # Pod 터미널에서
-git clone https://github.com/jd-opensource/JoyAI-Video-Edit.git /workspace/JoyAI-Video-Edit
+git clone -b local/wsl-rtx5090 https://github.com/anteaterho/JoyAI-Video-Edit.git /workspace/JoyAI-Video-Edit
+# 이미 clone했다면 업데이트:  git -C /workspace/JoyAI-Video-Edit pull
 ```
-로컬의 `tools/` 폴더를 `/workspace/JoyAI-Video-Edit/tools/`로 복사합니다. 방법은 둘 중 하나입니다.
-- `runpodctl send tools` → Pod에서 `runpodctl receive <code>`
-- 또는 이 브랜치를 개인 fork에 push하고, 위의 clone 대상을 그 fork로 바꿉니다
 
 ## 3. 셋업 (최초 1회, 수십 분)
 ```bash
 cd /workspace/JoyAI-Video-Edit
-bash tools/runpod/setup_pod.sh 2>&1 | tee /workspace/setup.log
+# 웹 터미널이 끊겨도 계속 돌도록 백그라운드로 실행
+nohup bash tools/runpod/setup_pod.sh > /workspace/setup.log 2>&1 &
+tail -f /workspace/setup.log
 # PE 없이:    PE=none bash tools/runpod/setup_pod.sh
 # 사람 감지 게이트까지:  WITH_YOLO=1 bash tools/runpod/setup_pod.sh
 ```
