@@ -1,10 +1,16 @@
 #!/bin/bash
-# One-time setup of a RunPod RTX 5090 or RTX PRO 6000 (both sm_120) pod for the JoyAI-Video-Edit streaming server.
-# Conda env, compiled kernels and weights all go on the network volume ($JOYAI_HOME, default /workspace),
-# so a new pod attached to the same volume only needs run_pod.sh. Safe to re-run: finished steps are skipped.
+# Setup of a RunPod RTX 5090 or RTX PRO 6000 (both sm_120) pod for the JoyAI-Video-Edit streaming server.
 #
-# Usage (from the repo checkout on the pod):
-#   bash tools/runpod/setup_pod.sh
+# Storage layout (RunPod Global volumes do not support chmod/symlinks, so no conda env or git repo there):
+#   container disk  $JOYAI_LOCAL (/root/joyai) + $JOYAI_CONDA_DIR (/root/miniforge3): repo, conda env, builds,
+#                   compile caches, logs. Erased when the pod stops.
+#   volume          $JOYAI_HOME (/workspace): weights + a tar snapshot of the built conda env. Persistent.
+# The first run builds everything (~30+ min) and saves the env snapshot; on a new pod the snapshot is
+# restored in a few minutes instead of rebuilding. Safe to re-run: finished steps are skipped.
+#
+# Usage (repo cloned onto the container disk):
+#   git clone -b local/wsl-rtx5090 https://github.com/anteaterho/JoyAI-Video-Edit.git /root/joyai/JoyAI-Video-Edit
+#   bash /root/joyai/JoyAI-Video-Edit/tools/runpod/setup_pod.sh
 # Options (env):
 #   JOYAI_GPU=rtx5090|pro6000  GPU profile (default: detected from the GPU name)
 #   PE=qwen|api|none   prompt enhancement (default: none on rtx5090, qwen on pro6000;
@@ -12,6 +18,7 @@
 #   WITH_YOLO=1        also export the YOLOv8n person detector (throwaway env; default 0 = gate disabled)
 #   HF_TOKEN=...       if Hugging Face downloads are rate-limited
 #   MAX_JOBS=N         parallel CUDA compile jobs (default 8; nproc in a container can report all host cores -> OOM)
+#   NO_SNAPSHOT=1      skip restoring / saving the conda env snapshot
 set -eo pipefail
 export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:-}" NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:-}"
 
@@ -20,19 +27,22 @@ REPO="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=gpu_profile.sh
 source "$HERE/gpu_profile.sh"
 J="${JOYAI_HOME:-/workspace}"
-CONDA_DIR="${JOYAI_CONDA_DIR:-$J/miniforge3}"
+L="${JOYAI_LOCAL:-/root/joyai}"
+CONDA_DIR="${JOYAI_CONDA_DIR:-/root/miniforge3}"
 ENV_NAME="${JOYOMNI_CONDA_ENV:-joyai-video-edit}"
 CKPT="${JOYOMNI_CKPT_ROOT:-$J/checkpoints}"
-CUTLASS_DIR="$J/tmp/cutlass"
-SAGE_DIR="$J/tmp/SageAttention"
+SNAPSHOT="$J/snapshots/miniforge3-$JOYAI_GPU.tar"
+CUTLASS_DIR="$L/tmp/cutlass"
+SAGE_DIR="$L/tmp/SageAttention"
 PE="${PE:-$JOYAI_DEFAULT_PE}"
 WITH_YOLO="${WITH_YOLO:-0}"
-DONE="$J/.setup_done"
-export HF_HOME="${HF_HOME:-$J/hf_home}"
-mkdir -p "$DONE" "$CKPT" "$J/tmp"
+DONE="$CONDA_DIR/.setup_done"     # travels with the env snapshot
+CHANGED=0
+export HF_HOME="${HF_HOME:-$L/hf_home}"
+mkdir -p "$CKPT" "$L/tmp" "$(dirname "$SNAPSHOT")"
 
-step() { echo; echo "===== $*"; }
-done_mark() { touch "$DONE/$1"; }
+step() { echo; echo "===== $* ($(date +%T))"; }
+done_mark() { mkdir -p "$DONE"; touch "$DONE/$1"; CHANGED=1; }
 is_done() { [ -f "$DONE/$1" ]; }
 
 step "GPU check (profile: $JOYAI_GPU, PE: $PE)"
@@ -41,18 +51,25 @@ CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d 
 if [ "$CC" != "12.0" ]; then
   echo "WARNING: compute capability $CC, expected 12.0. joyomni_ops / SageAttention are built for sm_120 only."
 fi
+df -h / "$J" | sed 1d
 
 step "System packages"
 if ! command -v git >/dev/null || ! command -v curl >/dev/null; then
   apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates
 fi
 
+if [ ! -x "$CONDA_DIR/bin/conda" ] && [ -s "$SNAPSHOT" ] && [ "${NO_SNAPSHOT:-0}" != "1" ]; then
+  step "Restore conda env snapshot $SNAPSHOT -> $CONDA_DIR"
+  tar -C "$(dirname "$CONDA_DIR")" -xf "$SNAPSHOT"
+fi
+
 step "Miniforge ($CONDA_DIR)"
 if [ ! -x "$CONDA_DIR/bin/conda" ]; then
-  curl -fL -o "$J/tmp/miniforge.sh" \
+  curl -fL -o "$L/tmp/miniforge.sh" \
     https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
-  bash "$J/tmp/miniforge.sh" -b -p "$CONDA_DIR"
-  rm -f "$J/tmp/miniforge.sh"
+  bash "$L/tmp/miniforge.sh" -b -p "$CONDA_DIR"
+  rm -f "$L/tmp/miniforge.sh"
+  CHANGED=1
 fi
 # shellcheck disable=SC1091
 source "$CONDA_DIR/etc/profile.d/conda.sh"
@@ -60,6 +77,7 @@ source "$CONDA_DIR/etc/profile.d/conda.sh"
 step "Conda env $ENV_NAME"
 if ! conda env list | grep -qE "^$ENV_NAME\s"; then
   conda create -y -n "$ENV_NAME" python=3.10
+  CHANGED=1
 fi
 conda activate "$ENV_NAME"
 
@@ -140,7 +158,7 @@ if [ "$WITH_YOLO" = "1" ] && [ ! -s "$CKPT/yolov8n.onnx" ]; then
     --extra-index-url https://download.pytorch.org/whl/cpu ultralytics onnx onnxslim
   pip uninstall -y opencv-python
   pip install --index-url https://pypi.org/simple/ opencv-python-headless
-  (cd "$J/tmp" && python -c "from ultralytics import YOLO; YOLO('yolov8n.pt').export(format='onnx', imgsz=320, opset=12)" \
+  (cd "$L/tmp" && python -c "from ultralytics import YOLO; YOLO('yolov8n.pt').export(format='onnx', imgsz=320, opset=12)" \
      && mv yolov8n.onnx "$CKPT/" && rm -f yolov8n.pt)
   conda deactivate
   conda env remove -y -n yolo-export
@@ -159,6 +177,17 @@ for mod in ("sageattention", "gptqmodel"):
     except Exception as e:
         print(f"{mod}: absent ->", e)
 PY
-df -h "$J" | tail -1
+
+if [ "${NO_SNAPSHOT:-0}" != "1" ] && { [ "$CHANGED" = "1" ] || [ ! -s "$SNAPSHOT" ]; }; then
+  step "Save conda env snapshot -> $SNAPSHOT"
+  conda clean -afy >/dev/null
+  python -m pip cache purge >/dev/null 2>&1 || true
+  tar -C "$(dirname "$CONDA_DIR")" -cf "$L/tmp/snapshot.tar" "$(basename "$CONDA_DIR")"
+  cp "$L/tmp/snapshot.tar" "$SNAPSHOT.tmp" && mv -f "$SNAPSHOT.tmp" "$SNAPSHOT"
+  rm -f "$L/tmp/snapshot.tar"
+  ls -lh "$SNAPSHOT"
+fi
+
+df -h / "$J" | sed 1d
 echo
 echo "Setup done ($JOYAI_GPU). Start the server with: bash $REPO/tools/runpod/run_pod.sh"
