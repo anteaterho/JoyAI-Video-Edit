@@ -126,8 +126,9 @@ if [ "$JOYAI_GPU" = "rtx5090" ] && ! is_done sageattention; then
   # The committed patch blob is CRLF: strip \r before applying. Without the patch, graph capture
   # records empty graphs and the server outputs noise.
   tr -d '\r' < "$REPO/deploy/sageattention-cudagraph-stream.patch" | git -C "$SAGE_DIR" apply -
-  # The sm89 kernels (used on sm_120) are template-heavy: extensions x jobs x nvcc threads multiply RAM use,
-  # and an OOM-killed nvcc only shows up later as missing .o files at link time. Keep it modest on 62 GB pods.
+  # EXT_PARALLEL>1 builds the extensions concurrently, but torch's cpp_extension writes one shared
+  # build/temp*/build.ninja for all of them: the builds race, some objects are silently never compiled, and
+  # the link fails with "cannot find ...sm80/sm89...o" and no compile error. Build extensions one at a time.
   rm -rf "$SAGE_DIR/build"
   (cd "$SAGE_DIR" && CUDA_HOME="$CONDA_PREFIX" TORCH_CUDA_ARCH_LIST=12.0 \
      EXT_PARALLEL="${SAGE_EXT_PARALLEL:-1}" NVCC_APPEND_FLAGS="--threads ${SAGE_NVCC_THREADS:-4}" \
