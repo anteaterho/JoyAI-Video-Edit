@@ -22,6 +22,14 @@ export JOYOMNI_CKPT_ROOT="${JOYOMNI_CKPT_ROOT:-$J/checkpoints}"
 export JOYOMNI_CACHE_ROOT="${JOYOMNI_CACHE_ROOT:-$L/cache_$JOYAI_GPU}"
 export JOYOMNI_RECORD_DIR="${JOYOMNI_RECORD_DIR:-$L/recordings}"
 export HF_HOME="${HF_HOME:-$L/hf_home}"
+
+# Fresh pod: restore the compile cache saved by save_cache.sh (skips most of the first-start compile/autotune).
+CACHE_SNAP="$J/snapshots/cache_$JOYAI_GPU.tar"
+if [ ! -d "$JOYOMNI_CACHE_ROOT" ] && [ -s "$CACHE_SNAP" ]; then
+  echo "[run_pod] restoring compile cache $CACHE_SNAP -> $JOYOMNI_CACHE_ROOT"
+  mkdir -p "$JOYOMNI_CACHE_ROOT"
+  tar -C "$JOYOMNI_CACHE_ROOT" -xf "$CACHE_SNAP"
+fi
 export JOYOMNI_PE_BACKEND="${JOYOMNI_PE_BACKEND:-$JOYAI_DEFAULT_PE}"
 export JOYOMNI_FA4_ATTN=0
 

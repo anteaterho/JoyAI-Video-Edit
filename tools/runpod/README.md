@@ -52,7 +52,15 @@ nohup bash tools/runpod/run_pod.sh > /root/joyai/logs/server.log 2>&1 &
 tail -f /root/joyai/logs/server.log
 ```
 - 브라우저 주소: `https://<pod-id>-8080.proxy.runpod.net/`. 카메라 입력은 HTTPS에서만 되므로 반드시 프록시 주소로 접속합니다.
-- 첫 실행은 torch.compile과 CUDA graph 캡처 때문에 오래 걸립니다. 컴파일 캐시(`/root/joyai/cache_<프로필>`)는 Container disk에 있어서 Pod를 새로 만들면 다시 컴파일합니다.
+- 첫 실행은 가중치 읽기(Global volume에서 DiT 약 6.5분, MiMo-VL 약 5분)와 torch.compile, CUDA graph 캡처 때문에 약 25분 걸립니다.
+- 컴파일 캐시(`/root/joyai/cache_<프로필>`)는 Container disk에 있어서 Pod를 새로 만들면 사라집니다. 서버가 `Application startup complete`까지 뜬 뒤 아래 명령으로 볼륨에 저장해 두면, 다음 Pod에서 `run_pod.sh`가 자동으로 복원합니다:
+  ```bash
+  bash tools/runpod/save_cache.sh      # -> /workspace/snapshots/cache_<프로필>.tar
+  ```
+- 포트 8080을 열지 않은 Pod에서는 Jupyter를 끄고 8888 포트로 띄우면 됩니다: `pkill -f jupyter; JOYOMNI_PORT=8888 nohup bash tools/runpod/run_pod.sh > /root/joyai/logs/server.log 2>&1 &`
+- 접속 주소의 Pod ID는 Pod 안에서 `echo $RUNPOD_POD_ID`로 확인합니다 (`l`과 `1`처럼 헷갈리는 글자가 있습니다).
+- 시연 장소(한국)와 가까운 데이터센터를 고르세요. 아이슬란드(EUR-IS-2)에서는 Network 약 275ms, Display lag 약 1초였습니다. 처리 속도는 지역과 관계없이 로컬과 같았습니다 (DiT 211ms/청크, 24 FPS).
+- RunPod의 "High memory usage" 경고는 파일 캐시까지 포함한 값입니다. 실제 사용량은 `grep -E "^(anon|file) " /sys/fs/cgroup/memory.stat`의 `anon`으로 확인합니다 (5090 기준 약 11GB).
 - 720p (PRO 6000 전용): `JOYOMNI_WIDTH=1248 JOYOMNI_HEIGHT=720 JOYOMNI_FPS=16 bash tools/runpod/run_pod.sh`
 
 ## 4. 벤치마크
