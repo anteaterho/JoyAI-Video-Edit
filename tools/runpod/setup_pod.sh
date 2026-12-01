@@ -140,7 +140,7 @@ fi
 step "Weights -> $CKPT (hf download skips files already present)"
 hf download jdopensource/JoyAI-Video-Edit --repo-type model \
   --local-dir "$CKPT/JoyAI-Video-Edit" \
-  --include "dit/joyai_video_edit_dit_1101_face++.pth" "vae/*"
+  --include "dit/joyai_video_edit_dit_1101_face++.pth" --include "vae/*"
 hf download XiaomiMiMo/MiMo-VL-7B-RL-2508 --repo-type model \
   --local-dir "$CKPT/MiMo-VL-7B-RL-2508"
 if [ "$PE" = "qwen" ]; then
