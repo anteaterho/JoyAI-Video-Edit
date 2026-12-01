@@ -18,6 +18,7 @@
 #   WITH_YOLO=1        also export the YOLOv8n person detector (throwaway env; default 0 = gate disabled)
 #   HF_TOKEN=...       if Hugging Face downloads are rate-limited
 #   MAX_JOBS=N         parallel CUDA compile jobs (default 8; nproc in a container can report all host cores -> OOM)
+#   SAGE_MAX_JOBS, SAGE_EXT_PARALLEL, SAGE_NVCC_THREADS  SageAttention build parallelism (default 4, 1, 4)
 #   NO_SNAPSHOT=1      skip restoring / saving the conda env snapshot
 set -eo pipefail
 export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:-}" NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:-}"
@@ -125,8 +126,12 @@ if [ "$JOYAI_GPU" = "rtx5090" ] && ! is_done sageattention; then
   # The committed patch blob is CRLF: strip \r before applying. Without the patch, graph capture
   # records empty graphs and the server outputs noise.
   tr -d '\r' < "$REPO/deploy/sageattention-cudagraph-stream.patch" | git -C "$SAGE_DIR" apply -
+  # The sm89 kernels (used on sm_120) are template-heavy: extensions x jobs x nvcc threads multiply RAM use,
+  # and an OOM-killed nvcc only shows up later as missing .o files at link time. Keep it modest on 62 GB pods.
+  rm -rf "$SAGE_DIR/build"
   (cd "$SAGE_DIR" && CUDA_HOME="$CONDA_PREFIX" TORCH_CUDA_ARCH_LIST=12.0 \
-     EXT_PARALLEL=4 NVCC_APPEND_FLAGS="--threads 8" MAX_JOBS="${MAX_JOBS:-8}" \
+     EXT_PARALLEL="${SAGE_EXT_PARALLEL:-1}" NVCC_APPEND_FLAGS="--threads ${SAGE_NVCC_THREADS:-4}" \
+     MAX_JOBS="${SAGE_MAX_JOBS:-4}" \
      python setup.py install)
   done_mark sageattention
 fi
